@@ -410,7 +410,7 @@ const handleIncomingOrOutgoingMessage = async (msg, sessionId, fromMe) => {
         name: pushName,
         phone: phone,
         source: "WhatsApp",
-        service: detectedService || "digital marketing", // Satisfies MongoDB required field
+        service: detectedService || "general enquiry", // Satisfies MongoDB required field
         status: "New",
         joinedAt: new Date(),
         notes: fromMe

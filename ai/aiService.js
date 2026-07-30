@@ -486,6 +486,7 @@ YOU MUST RETURN ONLY A VALID JSON OBJECT MATCHING EXACTLY THIS SCHEMA. DO NOT RE
         ".net",
         "web designing",
         "content writing",
+        "general enquiry",
       ];
       const rawIntent = aiData.intent || "";
 

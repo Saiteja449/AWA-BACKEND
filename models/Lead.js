@@ -36,9 +36,10 @@ const leadSchema = new mongoose.Schema(
         ".net",
         "web designing",
         "content writing",
+        "general enquiry",
       ],
       required: true,
-      default: "digital marketing",
+      default: "general enquiry",
     },
 
     assignedTo: {

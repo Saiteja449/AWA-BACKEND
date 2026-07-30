@@ -29,7 +29,7 @@ export const receiveWebsiteLead = async (req, res) => {
     }
 
     const mapService = (incomingService) => {
-      if (!incomingService) return "digital marketing";
+      if (!incomingService) return "general enquiry";
       const s = incomingService.toLowerCase();
       if (s.includes("marketing") || s.includes("digital")) return "digital marketing";
       if (s.includes("java") || s.includes("full stack")) return "java full stack";
@@ -39,7 +39,7 @@ export const receiveWebsiteLead = async (req, res) => {
       if (s.includes(".net") || s.includes("dotnet")) return ".net";
       if (s.includes("web") || s.includes("design")) return "web designing";
       if (s.includes("content") || s.includes("write")) return "content writing";
-      return "digital marketing";
+      return "general enquiry";
     };
 
     const leadData = {
