@@ -76,7 +76,7 @@ const updateSessionStatus = async (
   }
 };
 export const connectWhatsApp = async (sessionId) => {
-  if (!sessionId) sessionId = "device_1";
+  if (!sessionId) sessionId = "awa_device_1";
 
   // Prevent duplicate connection attempts for the same active session
   if (sessions[sessionId]) {
