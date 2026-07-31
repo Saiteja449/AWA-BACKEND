@@ -277,8 +277,9 @@ const handleIncomingOrOutgoingMessage = async (msg, sessionId, fromMe) => {
 
     // Skip messages sent to own number
     const sock = sessions[sessionId]?.sock;
+    let myPhone = "";
     if (sock && sock.user && sock.user.id) {
-      const myPhone = sock.user.id
+      myPhone = sock.user.id
         .split(":")[0]
         .split("@")[0]
         .replace(/\D/g, "");
@@ -418,28 +419,52 @@ const handleIncomingOrOutgoingMessage = async (msg, sessionId, fromMe) => {
           : `Discovered via WhatsApp message: "${textContent.substring(0, 100)}"`,
       });
 
-      // Round-robin assignment logic for sales agents
-      console.log(`[DEBUG] Assigning lead via round-robin...`);
-      const representatives = await User.find({ role: "sales person" }).sort({
-        _id: 1,
-      });
-      if (representatives && representatives.length > 0) {
-        let state = await AssignmentState.findOne({ key: "leadAssignment" });
-        if (!state) {
-          state = await AssignmentState.create({
-            key: "leadAssignment",
-            lastAssignedIndex: -1,
-          });
-        }
+      // Attempt to assign based on the receiving WhatsApp number
+      let matchedAgent = null;
+      if (myPhone) {
+        const last10 = myPhone.slice(-10);
+        matchedAgent = await User.findOne({ 
+          role: "sales person",
+          $and: [
+            { whatsappNumber: { $ne: "" } },
+            { whatsappNumber: { $exists: true } },
+            {
+              $or: [
+                { whatsappNumber: myPhone },
+                { whatsappNumber: new RegExp(last10 + "$") }
+              ]
+            }
+          ]
+        });
+      }
 
-        let nextIndex = state.lastAssignedIndex + 1;
-        if (nextIndex >= representatives.length) {
-          nextIndex = 0;
-        }
+      if (matchedAgent) {
+        lead.assignedTo = matchedAgent.name;
+        console.log(`[DEBUG] Assigning lead directly to ${matchedAgent.name} based on WhatsApp number ${myPhone}`);
+      } else {
+        // Round-robin assignment logic for sales agents (Fallback)
+        console.log(`[DEBUG] Assigning lead via round-robin...`);
+        const representatives = await User.find({ role: "sales person" }).sort({
+          _id: 1,
+        });
+        if (representatives && representatives.length > 0) {
+          let state = await AssignmentState.findOne({ key: "leadAssignment" });
+          if (!state) {
+            state = await AssignmentState.create({
+              key: "leadAssignment",
+              lastAssignedIndex: -1,
+            });
+          }
 
-        lead.assignedTo = representatives[nextIndex].name;
-        state.lastAssignedIndex = nextIndex;
-        await state.save();
+          let nextIndex = state.lastAssignedIndex + 1;
+          if (nextIndex >= representatives.length) {
+            nextIndex = 0;
+          }
+
+          lead.assignedTo = representatives[nextIndex].name;
+          state.lastAssignedIndex = nextIndex;
+          await state.save();
+        }
       }
 
       await lead.save();

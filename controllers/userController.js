@@ -21,7 +21,7 @@ export const getUsers = async (req, res) => {
 // @route   POST /api/users
 // @access  Public (for now)
 export const addSalesPerson = async (req, res) => {
-  const { name, email, password } = req.body;
+  const { name, email, password, whatsappNumber } = req.body;
 
   if (!name || !email || !password) {
     return res
@@ -45,6 +45,7 @@ export const addSalesPerson = async (req, res) => {
       name,
       email,
       password: hashedPassword,
+      whatsappNumber: whatsappNumber ? whatsappNumber.replace(/\D/g, "") : "",
       role: "sales person", // Will be mapped to 'Sales Representative' in frontend
     });
 
@@ -61,6 +62,7 @@ export const addSalesPerson = async (req, res) => {
         _id: user._id,
         name: user.name,
         email: user.email,
+        whatsappNumber: user.whatsappNumber,
         role: user.role,
       }
     });
