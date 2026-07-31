@@ -97,3 +97,52 @@ export const deleteSalesPerson = async (req, res) => {
       .json({ success: false, message: "Server error while deleting representative" });
   }
 };
+
+// @desc    Update a Sales Representative
+// @route   PUT /api/users/:id
+// @access  Public (for now)
+export const updateSalesPerson = async (req, res) => {
+  try {
+    const { name, email, password, whatsappNumber } = req.body;
+    const user = await User.findById(req.params.id);
+
+    if (!user) {
+      return res.status(404).json({ success: false, message: "Representative not found" });
+    }
+
+    if (email && email !== user.email) {
+      const emailExists = await User.findOne({ email });
+      if (emailExists) {
+        return res.status(400).json({ success: false, message: "Email already in use" });
+      }
+      user.email = email;
+    }
+
+    if (name) user.name = name;
+    if (whatsappNumber !== undefined) {
+      user.whatsappNumber = whatsappNumber ? whatsappNumber.replace(/\D/g, "") : "";
+    }
+
+    if (password) {
+      const salt = await bcrypt.genSalt(10);
+      user.password = await bcrypt.hash(password, salt);
+    }
+
+    await user.save();
+
+    res.status(200).json({
+      success: true,
+      data: {
+        _id: user._id,
+        name: user.name,
+        email: user.email,
+        whatsappNumber: user.whatsappNumber,
+        role: user.role,
+      },
+      message: "Representative updated successfully",
+    });
+  } catch (error) {
+    console.error("Error updating user:", error);
+    res.status(500).json({ success: false, message: "Server error while updating representative" });
+  }
+};
