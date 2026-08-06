@@ -17,6 +17,7 @@ import Followup from "../models/Followup.js";
 import Notification from "../models/Notification.js";
 import User from "../models/User.js";
 import AssignmentState from "../models/AssignmentState.js";
+import { mapService } from "../utils/serviceValidator.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -477,33 +478,15 @@ YOU MUST RETURN ONLY A VALID JSON OBJECT MATCHING EXACTLY THIS SCHEMA. DO NOT RE
         interestScore: aiData.interestScore ?? prevQual.interestScore ?? 0,
       };
 
-      const validServices = [
-        "digital marketing",
-        "java full stack",
-        "cybersecurity",
-        "Gen AI",
-        "Mobile application",
-        ".net",
-        "web designing",
-        "content writing",
-        "general enquiry",
-      ];
       const rawIntent = aiData.intent || "";
+      const matchedService = mapService(`${rawIntent} ${incomingText}`);
 
-      let matchedService = validServices.find(
-        (s) => s.toLowerCase() === rawIntent.toLowerCase(),
-      );
-      if (!matchedService) {
-        const combinedText = `${rawIntent} ${incomingText}`.toLowerCase();
-        if (combinedText.includes("marketing") || combinedText.includes("digital")) matchedService = "digital marketing";
-        else if (combinedText.includes("java") || combinedText.includes("full stack")) matchedService = "java full stack";
-        else if (combinedText.includes("cyber")) matchedService = "cybersecurity";
-        else if (combinedText.includes("gen") || combinedText.includes("ai")) matchedService = "Gen AI";
-        else if (combinedText.includes("mobile") || combinedText.includes("app")) matchedService = "Mobile application";
-        else if (combinedText.includes(".net") || combinedText.includes("dotnet")) matchedService = ".net";
-        else if (combinedText.includes("web") || combinedText.includes("design")) matchedService = "web designing";
-        else if (combinedText.includes("content") || combinedText.includes("write")) matchedService = "content writing";
+      if (matchedService && matchedService !== "general enquiry") {
+        updatePayload.service = matchedService;
+      } else if (matchedService === "general enquiry" && updatePayload.service === undefined && !prevQual.intent) {
+        updatePayload.service = "general enquiry";
       }
+
 
       if (matchedService) {
         updatePayload.service = matchedService;

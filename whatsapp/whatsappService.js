@@ -9,6 +9,9 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import mime from "mime-types";
+import winston from "winston";
+import "winston-daily-rotate-file";
+import { mapService } from "../utils/serviceValidator.js";
 
 import Lead from "../models/Lead.js";
 import Message from "../models/Message.js";
@@ -24,10 +27,38 @@ import { generateAIResponse } from "../ai/aiService.js";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const uploadDir = path.join(__dirname, "..", "uploads");
+const logsDir = path.join(__dirname, "..", "logs");
 
 if (!fs.existsSync(uploadDir)) {
   fs.mkdirSync(uploadDir, { recursive: true });
 }
+
+if (!fs.existsSync(logsDir)) {
+  fs.mkdirSync(logsDir, { recursive: true });
+}
+
+const transport = new winston.transports.DailyRotateFile({
+  filename: path.join(logsDir, "whatsapp-%DATE%.log"),
+  datePattern: "YYYY-MM-DD",
+  zippedArchive: true,
+  maxSize: "20m",
+  maxFiles: "14d",
+});
+
+const whatsappLogger = winston.createLogger({
+  level: "info",
+  format: winston.format.combine(
+    winston.format.timestamp({
+      format: "YYYY-MM-DDTHH:mm:ss.SSSZ",
+    }),
+    winston.format.printf((info) => `[${info.timestamp}] ${info.message}`),
+  ),
+  transports: [transport],
+});
+
+const logWhatsAppEvent = (message) => {
+  whatsappLogger.info(message);
+};
 
 const sessions = {}; // map of sessionId -> { sock, status, qrCode, connectedPhone, connectedName }
 export const normalizePhone = (jid) => {
@@ -45,6 +76,13 @@ const updateSessionStatus = async (
   if (!sessions[sessionId]) {
     sessions[sessionId] = { status: "disconnected" };
   }
+
+  if (sessions[sessionId].status !== status) {
+    logWhatsAppEvent(
+      `Session ${sessionId} status changed from ${sessions[sessionId].status} to ${status}`,
+    );
+  }
+
   sessions[sessionId].status = status;
   sessions[sessionId].qrCode = qr;
   if (phone) sessions[sessionId].connectedPhone = phone;
@@ -92,9 +130,17 @@ export const connectWhatsApp = async (sessionId) => {
     // Clean up dangling socket before starting a new connection
     if (sessions[sessionId].sock) {
       try {
+        if (sessions[sessionId].sock.ws) {
+          sessions[sessionId].sock.ws.close();
+        }
+        sessions[sessionId].sock.ev.removeAllListeners();
         sessions[sessionId].sock.end();
       } catch (e) {}
       sessions[sessionId].sock = null;
+    }
+    if (sessions[sessionId].pingInterval) {
+      clearInterval(sessions[sessionId].pingInterval);
+      sessions[sessionId].pingInterval = null;
     }
   }
 
@@ -112,10 +158,25 @@ export const connectWhatsApp = async (sessionId) => {
       version,
       printQRInTerminal: true,
       logger: pino({ level: "silent" }),
+      keepAliveIntervalMs: 20000,
+      markOnlineOnConnect: true,
+      connectTimeoutMs: 60000,
     });
 
     if (!sessions[sessionId]) sessions[sessionId] = {};
     sessions[sessionId].sock = sock;
+
+    sessions[sessionId].pingInterval = setInterval(() => {
+      try {
+        if (sessions[sessionId]?.sock?.ws?.readyState === 1) {
+          // 1 = OPEN
+          sessions[sessionId].sock.ws.ping();
+        } else if (sessions[sessionId]?.sock?.ws?.readyState === 3) {
+          // 3 = CLOSED
+          clearInterval(sessions[sessionId].pingInterval);
+        }
+      } catch (err) {}
+    }, 30000);
 
     sock.ev.on("connection.update", async (update) => {
       const { connection, lastDisconnect, qr } = update;
@@ -135,14 +196,29 @@ export const connectWhatsApp = async (sessionId) => {
       }
 
       if (connection === "close") {
+        if (sessions[sessionId]?.pingInterval) {
+          clearInterval(sessions[sessionId].pingInterval);
+          sessions[sessionId].pingInterval = null;
+        }
+
         const statusCode = lastDisconnect?.error?.output?.statusCode;
-        console.log(`WhatsApp connection closed. Status code: ${statusCode}`);
+        const errMsg = lastDisconnect?.error?.message || "Unknown error";
+        console.log(
+          `WhatsApp connection closed. Status code: ${statusCode}, Error: ${errMsg}`,
+        );
+        logWhatsAppEvent(
+          `Connection closed for session ${sessionId}. Status code: ${statusCode}, Error: ${errMsg}`,
+        );
+
+        updateSessionStatus(sessionId, "disconnected");
 
         const shouldReconnect =
-          statusCode !== 401 && statusCode !== 403 && statusCode !== 405;
+          statusCode !== DisconnectReason.loggedOut &&
+          statusCode !== 403 &&
+          statusCode !== 405;
         if (shouldReconnect) {
           console.log("Attempting to reconnect WhatsApp...");
-          setTimeout(() => connectWhatsApp(sessionId), 3000);
+          setTimeout(() => connectWhatsApp(sessionId), 5000);
         } else {
           console.log(
             "WhatsApp session logged out. Cleaning up credentials...",
@@ -152,7 +228,7 @@ export const connectWhatsApp = async (sessionId) => {
               console.log(
                 "Credentials cleaned. Reinitializing connection to generate new QR code...",
               );
-              setTimeout(() => connectWhatsApp(sessionId), 3000);
+              setTimeout(() => connectWhatsApp(sessionId), 5000);
             })
             .catch((err) => console.error("Error during logout:", err));
         }
@@ -218,10 +294,17 @@ export const logoutWhatsApp = async (sessionId) => {
   if (sock) {
     try {
       await sock.logout();
+      if (sock.ws) sock.ws.close();
+      sock.ev.removeAllListeners();
     } catch (e) {
       // Socket might be already closed
     }
     sessions[sessionId].sock = null;
+  }
+
+  if (sessions[sessionId]?.pingInterval) {
+    clearInterval(sessions[sessionId].pingInterval);
+    sessions[sessionId].pingInterval = null;
   }
 
   // Delete credentials from MongoDB
@@ -279,10 +362,7 @@ const handleIncomingOrOutgoingMessage = async (msg, sessionId, fromMe) => {
     const sock = sessions[sessionId]?.sock;
     let myPhone = "";
     if (sock && sock.user && sock.user.id) {
-      myPhone = sock.user.id
-        .split(":")[0]
-        .split("@")[0]
-        .replace(/\D/g, "");
+      myPhone = sock.user.id.split(":")[0].split("@")[0].replace(/\D/g, "");
       // Direct comparison, ignoring any extra characters
       if (
         phone === myPhone ||
@@ -369,23 +449,10 @@ const handleIncomingOrOutgoingMessage = async (msg, sessionId, fromMe) => {
 
     let detectedService = null;
     if (textContent && typeof textContent === "string") {
-      const s = textContent.toLowerCase();
-      if (s.includes("marketing") || s.includes("digital"))
-        detectedService = "digital marketing";
-      else if (s.includes("java") || s.includes("full stack"))
-        detectedService = "java full stack";
-      else if (s.includes("cyber") || s.includes("cybersecurity"))
-        detectedService = "cybersecurity";
-      else if (s.includes("gen") || s.includes("ai"))
-        detectedService = "Gen AI";
-      else if (s.includes("mobile") || s.includes("app"))
-        detectedService = "Mobile application";
-      else if (s.includes(".net") || s.includes("dotnet"))
-        detectedService = ".net";
-      else if (s.includes("web") || s.includes("design"))
-        detectedService = "web designing";
-      else if (s.includes("content") || s.includes("write"))
-        detectedService = "content writing";
+      const parsedService = mapService(textContent);
+      if (parsedService !== "general enquiry") {
+        detectedService = parsedService;
+      }
     }
 
     console.log(`[DEBUG] Finding lead in DB for phone: ${phone}`);
@@ -423,7 +490,7 @@ const handleIncomingOrOutgoingMessage = async (msg, sessionId, fromMe) => {
       let matchedAgent = null;
       if (myPhone) {
         const last10 = myPhone.slice(-10);
-        matchedAgent = await User.findOne({ 
+        matchedAgent = await User.findOne({
           role: "sales person",
           $and: [
             { whatsappNumber: { $ne: "" } },
@@ -431,16 +498,18 @@ const handleIncomingOrOutgoingMessage = async (msg, sessionId, fromMe) => {
             {
               $or: [
                 { whatsappNumber: myPhone },
-                { whatsappNumber: new RegExp(last10 + "$") }
-              ]
-            }
-          ]
+                { whatsappNumber: new RegExp(last10 + "$") },
+              ],
+            },
+          ],
         });
       }
 
       if (matchedAgent) {
         lead.assignedTo = matchedAgent.name;
-        console.log(`[DEBUG] Assigning lead directly to ${matchedAgent.name} based on WhatsApp number ${myPhone}`);
+        console.log(
+          `[DEBUG] Assigning lead directly to ${matchedAgent.name} based on WhatsApp number ${myPhone}`,
+        );
       } else {
         // Round-robin assignment logic for sales agents (Fallback)
         console.log(`[DEBUG] Assigning lead via round-robin...`);

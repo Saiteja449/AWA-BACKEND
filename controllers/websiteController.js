@@ -1,6 +1,7 @@
 import Lead from "../models/Lead.js";
 import User from "../models/User.js";
 import AssignmentState from "../models/AssignmentState.js";
+import { mapService } from "../utils/serviceValidator.js";
 
 export const receiveWebsiteLead = async (req, res) => {
   try {
@@ -28,19 +29,7 @@ export const receiveWebsiteLead = async (req, res) => {
       });
     }
 
-    const mapService = (incomingService) => {
-      if (!incomingService) return "general enquiry";
-      const s = incomingService.toLowerCase();
-      if (s.includes("marketing") || s.includes("digital")) return "digital marketing";
-      if (s.includes("java") || s.includes("full stack")) return "java full stack";
-      if (s.includes("cyber") || s.includes("cybersecurity")) return "cybersecurity";
-      if (s.includes("gen") || s.includes("ai")) return "Gen AI";
-      if (s.includes("mobile") || s.includes("app")) return "Mobile application";
-      if (s.includes(".net") || s.includes("dotnet")) return ".net";
-      if (s.includes("web") || s.includes("design")) return "web designing";
-      if (s.includes("content") || s.includes("write")) return "content writing";
-      return "general enquiry";
-    };
+
 
     const leadData = {
       name: name,
