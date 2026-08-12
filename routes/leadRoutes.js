@@ -28,7 +28,18 @@ const storage = multer.diskStorage({
   },
   filename: function (req, file, cb) {
     const sanitizedName = file.originalname.replace(/[^a-zA-Z0-9.\-_]/g, '_');
-    cb(null, Date.now() + "-" + sanitizedName);
+    const hasExtension = path.extname(sanitizedName) !== '';
+    const mimeExtensionMap = {
+      'audio/mpeg': '.mp3',
+      'audio/mp3': '.mp3',
+      'audio/mp4': '.m4a',
+      'audio/x-m4a': '.m4a',
+      'audio/wav': '.wav',
+      'audio/ogg': '.ogg',
+    };
+    const fallbackExtension = mimeExtensionMap[file.mimetype] || '';
+    const finalName = hasExtension ? sanitizedName : `${sanitizedName}${fallbackExtension}`;
+    cb(null, `${Date.now()}-${finalName}`);
   },
 });
 const upload = multer({ storage: storage });
