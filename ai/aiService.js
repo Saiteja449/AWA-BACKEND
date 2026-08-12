@@ -4,6 +4,7 @@ import {
 } from "@langchain/google-genai";
 import { ChatOpenAI } from "@langchain/openai";
 import { QdrantVectorStore } from "@langchain/qdrant";
+import { VoyageAIClient } from "voyageai";
 import { QdrantClient } from "@qdrant/js-client-rest";
 import { z } from "zod";
 import path from "path";
@@ -227,19 +228,15 @@ export const generateAIResponse = async (leadId, incomingText) => {
       }
     }
 
-    // RAG Context Retrieval from Qdrant
-    const vs = await initVectorStore();
-    let ragContext = "";
-    if (vs) {
-      const userIntent = lead.aiQualification?.intent || lead.service || "";
-      const searchQuery = userIntent
-        ? `${userIntent} ${incomingText.trim()}`
-        : incomingText.trim();
-      const results = await vs.similaritySearch(searchQuery, 8);
-      ragContext = results.map((r) => r.pageContent).join("\n\n");
-    }
+    const modelGeminiPrimary = new ChatGoogleGenerativeAI({
+      model: "gemini-3.1-flash-lite",
+      temperature: 0,
+      maxOutputTokens: 1500,
+      apiKey: process.env.GEMINI_API_KEY,
+    });
 
     // History
+    const totalMessagesCount = await Message.countDocuments({ leadId });
     const historyDocs = await Message.find({ leadId })
       .sort({ timestamp: -1 })
       .limit(8);
@@ -258,6 +255,68 @@ export const generateAIResponse = async (leadId, incomingText) => {
     const lastAgentMessageText = lastAgentMessage
       ? lastAgentMessage.text
       : "(none — this is the first message to this lead)";
+
+    // LLM Query Rewriting for Better RAG
+    let optimizedSearchQuery = incomingText.trim();
+    if (chatHistoryLog && incomingText.split(" ").length < 6) {
+      try {
+        const rewritePrompt = `Given the following conversation history and the latest user message, rewrite the latest message into a standalone, detailed search query that can be used to search a vector database. Only return the search query and nothing else. Do not answer the question.
+History:
+${chatHistoryLog}
+Latest Message: ${incomingText}`;
+        const rewriteRes = await modelGeminiPrimary.invoke([
+          ["user", rewritePrompt],
+        ]);
+        if (rewriteRes && rewriteRes.content) {
+          optimizedSearchQuery = rewriteRes.content.trim();
+        }
+      } catch (err) {
+        console.warn(
+          "Query rewrite failed, falling back to original text.",
+          err.message,
+        );
+      }
+    }
+
+    // RAG Context Retrieval from Qdrant
+    const vs = await initVectorStore();
+    let ragContext = "";
+    if (vs) {
+      const userIntent = lead.aiQualification?.intent || lead.service || "";
+      const finalSearchQuery = userIntent
+        ? `${userIntent} ${optimizedSearchQuery}`
+        : optimizedSearchQuery;
+
+      const results = await vs.similaritySearch(finalSearchQuery, 15);
+      const documents = results.map((r) => r.pageContent);
+
+      if (documents.length > 0 && process.env.VOYAGE_API_KEY) {
+        try {
+          const voyageClient = new VoyageAIClient({
+            apiKey: process.env.VOYAGE_API_KEY,
+          });
+          const rerankRes = await voyageClient.rerank({
+            query: finalSearchQuery,
+            documents: documents,
+            model: "rerank-2.5",
+            topK: 5,
+          });
+          console.log("rerankRes.data", rerankRes.data);
+          if (rerankRes.data) {
+            ragContext = rerankRes.data
+              .map((item) => item.document || documents[item.index])
+              .join("\n\n");
+          } else {
+            ragContext = documents.slice(0, 5).join("\n\n");
+          }
+        } catch (rerankError) {
+          console.warn("Voyage reranking failed:", rerankError.message);
+          ragContext = documents.slice(0, 5).join("\n\n");
+        }
+      } else if (documents.length > 0) {
+        ragContext = documents.slice(0, 5).join("\n\n");
+      }
+    }
 
     const systemPrompt = `You are the AI assistant for AWA Educational Academy, a premier learning institute offering state-of-the-art training courses.
 
@@ -291,139 +350,22 @@ CRITICAL RULES:
 10. OFF-TOPIC FILTER: Only respond to questions about AWA Academy, its courses (Digital Marketing, Java Full Stack, Cybersecurity, Gen AI, Mobile Application, .NET, Web Designing, Content Writing), or general education. If the user asks any off-topic or unrelated questions, politely decline and state that you can only assist with AWA-related queries.
 11. FRUSTRATION & REPEATED QUESTIONS: If the user appears frustrated, expresses annoyance, or repeatedly asks a question that was not solved by previous messages, politely answer their question and ask: "Do you need a student counselor to assist you?" If the user responds "yes" (or expresses intent to connect with support), you MUST set disableAI=true and inform them that ${assignedRep} from our counseling team will reach out to them shortly.`;
 
-    const groqApiKey = process.env.GROQ_API_KEY;
-    if (!groqApiKey) {
-      console.warn("GROQ_API_KEY is not defined in the environment variables.");
-      return "I'm currently unable to assist because the AI configuration is missing. Please contact support.";
-    }
-
-    const modelGroqPrimary = new ChatOpenAI({
-      modelName: "llama-3.3-70b-versatile",
-      temperature: 0,
-      maxTokens: 1500,
-      apiKey: groqApiKey,
-      configuration: { baseURL: "https://api.groq.com/openai/v1" },
-    });
-
-    const modelGeminiFallback = new ChatGoogleGenerativeAI({
-      model: "gemini-2.5-flash",
-      temperature: 0,
-      maxOutputTokens: 1500,
-      apiKey: process.env.GEMINI_API_KEY,
-    });
-
-    const modelOpenRouterFallback = new ChatOpenAI({
-      modelName: "openrouter/auto",
-      temperature: 0,
-      maxTokens: 1500,
-      apiKey: process.env.OPENROUTER_API_KEY,
-      configuration: { baseURL: "https://openrouter.ai/api/v1" },
-    });
-
-    const modelsToTry = [
-      {
-        name: "OpenRouter",
-        baseModel: modelOpenRouterFallback,
-        method: "jsonMode",
-      },
-      { name: "Groq", baseModel: modelGroqPrimary, method: "jsonMode" },
-      { name: "Gemini", baseModel: modelGeminiFallback },
-    ];
-
-    const jsonSchemaString = `
-YOU MUST RETURN ONLY A VALID JSON OBJECT MATCHING EXACTLY THIS SCHEMA. DO NOT RETURN MARKDOWN OR TEXT.
-{
-  "reply": "string (Your reply text to the user)",
-  "qualification": {
-    "courseType": "string",
-    "priorKnowledge": "string",
-    "studentAge": "string",
-    "city": "string",
-    "intent": "string",
-    "specialRequirements": "string",
-    "urgency": "string (High, Medium, Low)",
-    "interestScore": "number (1-10)"
-  },
-  "tags": ["string"],
-  "disableAI": "boolean",
-  "summary": "string",
-  "sentiment": "string (Positive, Neutral, Negative)",
-  "probabilityOfConversion": "number (0-100)",
-  "nextAction": "string",
-  "triggerActions": {
-    "createFollowUp": "boolean",
-    "followUpNotes": "string",
-    "followUpDate": "string",
-    "addNote": "string"
-  }
-}`;
-
-    const extractJSON = (text) => {
-      try {
-        const match = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-        if (match) return JSON.parse(match[1]);
-        const start = text.indexOf("{");
-        const end = text.lastIndexOf("}");
-        if (start !== -1 && end !== -1)
-          return JSON.parse(text.substring(start, end + 1));
-        return JSON.parse(text);
-      } catch (e) {
-        return null;
-      }
-    };
-
     let parsed = null;
     let lastError = null;
 
-    console.log("Generating AI response with fallback strategy...");
+    console.log("Generating AI response with Gemini...");
 
-    for (let i = 0; i < modelsToTry.length; i++) {
-      const currentModel = modelsToTry[i];
-      try {
-        console.log(`Attempting model: ${currentModel.name}`);
-        const localSystemPrompt = systemPrompt + "\n\n" + jsonSchemaString;
-
-        try {
-          // Attempt 1: Native structured output
-          const structuredModel = currentModel.baseModel.withStructuredOutput(
-            qualificationSchema,
-            currentModel.method
-              ? { name: "generate_response", method: currentModel.method }
-              : undefined,
-          );
-          parsed = await structuredModel.invoke([
-            ["system", systemPrompt], // Uses standard prompt for native structured output
-            ["user", incomingText],
-          ]);
-        } catch (err) {
-          console.warn(
-            `Native structured output threw an error for ${currentModel.name}, trying manual JSON extraction...`,
-          );
-        }
-
-        if (!parsed) {
-          // Attempt 2: Manual extraction
-          const rawResponse = await currentModel.baseModel.invoke([
-            ["system", localSystemPrompt],
-            ["user", incomingText],
-          ]);
-          parsed = extractJSON(rawResponse.content);
-        }
-
-        if (!parsed) {
-          throw new Error(
-            "Model failed to produce valid JSON via native calling AND manual extraction.",
-          );
-        }
-
-        console.log(`Success with model: ${currentModel.name}`);
-        break;
-      } catch (e) {
-        lastError = e;
-        console.warn(
-          `Model ${currentModel.name} fallback index ${i} failed. Error message: ${e.message}`,
-        );
-      }
+    try {
+      const structuredModel =
+        modelGeminiPrimary.withStructuredOutput(qualificationSchema);
+      parsed = await structuredModel.invoke([
+        ["system", systemPrompt],
+        ["user", incomingText],
+      ]);
+      console.log("Success with model: Gemini");
+    } catch (e) {
+      lastError = e;
+      console.warn("Model Gemini failed. Error message:", e.message);
     }
 
     if (!parsed) {
@@ -483,10 +425,13 @@ YOU MUST RETURN ONLY A VALID JSON OBJECT MATCHING EXACTLY THIS SCHEMA. DO NOT RE
 
       if (matchedService && matchedService !== "general enquiry") {
         updatePayload.service = matchedService;
-      } else if (matchedService === "general enquiry" && updatePayload.service === undefined && !prevQual.intent) {
+      } else if (
+        matchedService === "general enquiry" &&
+        updatePayload.service === undefined &&
+        !prevQual.intent
+      ) {
         updatePayload.service = "general enquiry";
       }
-
 
       if (matchedService) {
         updatePayload.service = matchedService;

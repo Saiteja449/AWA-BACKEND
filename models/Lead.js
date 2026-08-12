@@ -143,6 +143,22 @@ const leadSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    recordings: [
+      {
+        name: String,
+        url: String,
+        analysisStatus: {
+          type: String,
+          enum: ["pending", "completed", "failed"],
+          default: "pending",
+        },
+        analysis: String,
+        uploadedAt: {
+          type: Date,
+          default: Date.now,
+        },
+      },
+    ],
     lastFollowUpSentAt: {
       type: Date,
     },

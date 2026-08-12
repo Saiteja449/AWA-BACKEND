@@ -8,6 +8,35 @@ import Conversation from "../models/Conversation.js";
 import Message from "../models/Message.js";
 import AILog from "../models/AILog.js";
 import { getIO } from "../socket/socket.js";
+import { analyzeAudioFile } from "../services/audioAnalysisService.js";
+
+// Helper for background audio analysis
+const triggerAudioAnalysis = async (leadId, recordingId, filePath, mimeType) => {
+  try {
+    console.log(`[AudioAnalysis] Starting background analysis for lead ${leadId}, recording ${recordingId}`);
+    const analysis = await analyzeAudioFile(filePath, mimeType);
+    await Lead.updateOne(
+      { _id: leadId, "recordings._id": recordingId },
+      { 
+        $set: { 
+          "recordings.$.analysis": analysis,
+          "recordings.$.analysisStatus": "completed"
+        } 
+      }
+    );
+    console.log(`[AudioAnalysis] Successfully updated analysis for recording ${recordingId}`);
+  } catch (error) {
+    console.error(`[AudioAnalysis] Failed to analyze recording ${recordingId}:`, error);
+    await Lead.updateOne(
+      { _id: leadId, "recordings._id": recordingId },
+      { 
+        $set: { 
+          "recordings.$.analysisStatus": "failed"
+        } 
+      }
+    );
+  }
+};
 
 export const getLeads = async (req, res) => {
   try {
@@ -243,7 +272,25 @@ export const createLead = async (req, res) => {
       leadData.joinedAt = new Date();
     }
 
+    if (req.file) {
+      const host = req.get("host");
+      const basePath = "/uploads/";
+      const fileUrl = `${req.protocol}://${host}${basePath}${req.file.filename}`;
+      leadData.recordings = [{
+        name: req.body.recordingName || req.file.originalname,
+        url: fileUrl,
+        analysisStatus: "pending",
+        uploadedAt: new Date(),
+      }];
+    }
+
     const lead = await Lead.create(leadData);
+
+    if (req.file && lead.recordings && lead.recordings.length > 0) {
+      const newRecording = lead.recordings[0];
+      triggerAudioAnalysis(lead._id, newRecording._id, req.file.path, req.file.mimetype);
+    }
+
 
     const assignedUser = await User.findOne({ name: lead.assignedTo });
     const targetUsers = assignedUser ? [assignedUser._id] : [];
@@ -265,14 +312,39 @@ export const createLead = async (req, res) => {
 export const updateLead = async (req, res) => {
   try {
     const { id } = req.params;
-    const updateData = req.body;
+    const updateData = req.body || {};
 
-    const lead = await Lead.findByIdAndUpdate(id, updateData, { new: true });
-
+    const lead = await Lead.findById(id);
     if (!lead) {
       return res
         .status(404)
         .json({ success: false, message: "Lead not found" });
+    }
+
+    if (req.file) {
+      const host = req.get("host");
+      const basePath = "/uploads/";
+      const fileUrl = `${req.protocol}://${host}${basePath}${req.file.filename}`;
+      const recordingObj = {
+        name: req.body.recordingName || req.file.originalname,
+        url: fileUrl,
+        analysisStatus: "pending",
+        uploadedAt: new Date(),
+      };
+      if (!lead.recordings) {
+        lead.recordings = [];
+      }
+      lead.recordings.push(recordingObj);
+    }
+
+    lead.set(updateData);
+    await lead.save();
+
+    if (req.file) {
+      const newRecording = lead.recordings[lead.recordings.length - 1];
+      if (newRecording) {
+        triggerAudioAnalysis(lead._id, newRecording._id, req.file.path, req.file.mimetype);
+      }
     }
 
     if (updateData.status) {

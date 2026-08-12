@@ -52,7 +52,7 @@ export const runFollowupCheck = async () => {
           if (
             requestedService &&
             requestedService.trim() !== "" &&
-            requestedService !== "General Enquiry"
+            requestedService !== "general enquiry"
           ) {
             serviceObj = petServices.find(
               (s) => s.title.toLowerCase() === requestedService.toLowerCase(),
